@@ -69,3 +69,89 @@ jobs:
         run: pnpm build:cloudflare
       - name: Check the Wrangler bundle
         run: pnpm exec wrangler deploy --dry-run --outdir "$RUNNER_TEMP/worker"
+
+  publish-backend:
+    name: Publish backend image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.ref }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and publish AMD64 image
+        id: image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${GITHUB_REPOSITORY,,}-backend"
+          metadata="$RUNNER_TEMP/build-metadata.json"
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx build --platform linux/amd64 \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --tag "$image:$GITHUB_SHA" --metadata-file "$metadata" --push backend
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          printf 'ref=%s@%s\n' "$image" "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy-backend:
+    name: Deploy backend to production
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: publish-backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    concurrency:
+      group: backend-production
+      queue: max
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Deploy over SSH and check public HTTPS
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKEND_IMAGE: ${{ needs.publish-backend.outputs.image }}
+          VPS_HOST: ${{ secrets.VPS_HOST || vars.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER || vars.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          current_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ $current_sha != "$GITHUB_SHA" ]]; then
+            echo 'A newer commit is on main. Skipping this deployment.'
+            exit 0
+          fi
+
+          if ! [[ $VPS_HOST =~ ^[A-Za-z0-9][A-Za-z0-9.-]*$ &&
+                  $VPS_USER =~ ^[a-z_][a-z0-9_-]*$ &&
+                  $VPS_PORT =~ ^[0-9]{1,5}$ && -n $VPS_SSH_PRIVATE_KEY && -n $VPS_SSH_KNOWN_HOSTS ]]; then
+            echo 'Set the production SSH variables and secrets as described in deploy/README.md.' >&2
+            exit 1
+          fi
+          image_pattern='^ghcr\.io/[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9._-]*@sha256:[a-f0-9]{64}$'
+          actor_pattern='^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$'
+          [[ $BACKEND_IMAGE =~ $image_pattern && $GITHUB_ACTOR =~ $actor_pattern ]]
+
+          umask 077
+          ssh_config=$(mktemp -d)
+          trap 'rm -rf -- "$ssh_config"' EXIT
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > "$ssh_config/id"
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > "$ssh_config/known_hosts"
+          printf '%s\n' "$GH_TOKEN" | ssh -F /dev/null -T -p "$VPS_PORT" \
+            -i "$ssh_config/id" -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$ssh_config/known_hosts" -o GlobalKnownHostsFile=/dev/null \
+            "$VPS_USER@$VPS_HOST" "/opt/ecomm-assistant/deploy.sh deploy '$BACKEND_IMAGE' '$GITHUB_ACTOR'"
+
+          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 15 \
+            https://ai-shopping-assistant-backend.emranhossen.com/health/db | jq -e '.status == "ok"'

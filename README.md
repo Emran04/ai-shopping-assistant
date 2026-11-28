@@ -2,7 +2,7 @@
 
 An AI shopping assistant for a clothing storefront. Shoppers can ask what fits their size, style, or budget, refine the request in a follow-up, and open matching product pages from cards inside the chat.
 
-[Try it locally](#quick-start) · [Chatbot architecture](#chatbot-architecture) · [Backend guide](backend/README.md) · [Frontend guide](frontend/README.md)
+[Try it locally](#quick-start) · [Chatbot architecture](#chatbot-architecture) · [Backend guide](backend/README.md) · [Frontend guide](frontend/README.md) · [VPS deployment](deploy/README.md)
 
 ## How shoppers use it
 

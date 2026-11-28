@@ -12,6 +12,12 @@ wheels/
 .env.local
 .env.catalog-staff
 .logfire/
+deploy/.env.api
+deploy/.deploy.lock
+deploy/.releases.*
+deploy/backups/
+deploy/releases
+deploy/README.md
 
 # Next.js
 node_modules/
