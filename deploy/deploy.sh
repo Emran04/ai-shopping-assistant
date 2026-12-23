@@ -24,9 +24,13 @@ exec 9>.deploy.lock
 flock -w 300 9
 
 registry_config=
+backup_file=
 cleanup() {
     if [[ -n $registry_config ]]; then
         rm -rf -- "$registry_config"
+    fi
+    if [[ -n $backup_file ]]; then
+        rm -f -- "$backup_file"
     fi
 }
 trap cleanup EXIT
@@ -49,14 +53,34 @@ pull_image() {
     registry_config=
 }
 
+backup_database() {
+    local timestamp old_backups
+    mkdir -p backups
+    timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+    backup_file=$(mktemp backups/.pre-migrate.XXXXXXXX)
+    "${compose[@]}" exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom' </dev/null > "$backup_file"
+    mv -- "$backup_file" "backups/pre-migrate-${timestamp}.dump"
+    backup_file=
+
+    shopt -s nullglob
+    old_backups=(backups/pre-migrate-*.dump)
+    shopt -u nullglob
+    if (( ${#old_backups[@]} > 10 )); then
+        rm -f -- "${old_backups[@]:0:${#old_backups[@]}-10}"
+    fi
+}
+
 if [[ $mode == deploy ]]; then
     pull_image
+    "${compose[@]}" up -d --wait --wait-timeout 90 db </dev/null
+    backup_database
     "${compose[@]}" run --rm --no-deps --pull never -T migrate </dev/null
 else
     docker image inspect "$image" >/dev/null
+    "${compose[@]}" up -d --wait --wait-timeout 90 db </dev/null
 fi
 
-if ! "${compose[@]}" up -d --no-deps --pull never --wait --wait-timeout 90 api ||
+if ! "${compose[@]}" up -d --no-deps --pull never --wait --wait-timeout 90 api </dev/null ||
    ! curl --fail --silent --show-error --max-time 10 http://127.0.0.1:8001/health/db >/dev/null; then
     printf 'API health check failed for %s. See deploy/README.md for logs and recovery.\n' "$image" >&2
     exit 1

@@ -18,6 +18,7 @@ deploy/.releases.*
 deploy/backups/
 deploy/releases
 deploy/README.md
+docs/digitalocean-backend-deploy/
 
 # Next.js
 node_modules/

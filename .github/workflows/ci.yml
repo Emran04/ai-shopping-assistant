@@ -119,9 +119,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           BACKEND_IMAGE: ${{ needs.publish-backend.outputs.image }}
-          VPS_HOST: ${{ secrets.VPS_HOST || vars.VPS_HOST }}
-          VPS_USER: ${{ secrets.VPS_USER || vars.VPS_USER }}
-          VPS_PORT: ${{ secrets.VPS_PORT || vars.VPS_PORT || '22' }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
           VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
           VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
         run: |
@@ -153,5 +153,8 @@ jobs:
             -o "UserKnownHostsFile=$ssh_config/known_hosts" -o GlobalKnownHostsFile=/dev/null \
             "$VPS_USER@$VPS_HOST" "/opt/ecomm-assistant/deploy.sh deploy '$BACKEND_IMAGE' '$GITHUB_ACTOR'"
 
-          curl --fail --silent --show-error --retry 5 --retry-all-errors --max-time 15 \
-            https://ai-shopping-assistant-backend.emranhossen.com/health/db | jq -e '.status == "ok"'
+          curl --fail --silent --show-error --retry 5 --retry-connrefused --max-time 15 \
+            --output "$ssh_config/health-response.json" \
+            --write-out 'Public health check: HTTP %{http_code}, CF-Ray: %header{cf-ray}, CF-Mitigated: %header{cf-mitigated}\n' \
+            https://ai-shopping-assistant-backend.emranhossen.com/health/db
+          jq -e '.status == "ok"' "$ssh_config/health-response.json"
